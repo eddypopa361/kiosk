@@ -63,28 +63,21 @@ export async function GET(
 
     for (const schedule of schedules) {
       try {
+        const scheduleStart = schedule.startAt ? new Date(schedule.startAt) : new Date(0);
+        const scheduleEnd = schedule.endAt ? new Date(schedule.endAt) : new Date('2099-12-31');
+        
+        if (now < scheduleStart || now > scheduleEnd) {
+          continue; // Skip inactive schedules
+        }
+
         const rule = RRule.fromString(schedule.rrule);
         const occurrences = rule.between(now, windowEnd, true);
 
         for (const occurrence of occurrences) {
           const startTime = new Date(occurrence);
           
-          if (schedule.startAt) {
-            const [hours, minutes] = schedule.startAt.split(':').map(Number);
-            startTime.setHours(hours, minutes, 0, 0);
-          }
-
           let endTime = new Date(startTime);
-          if (schedule.endAt) {
-            const [hours, minutes] = schedule.endAt.split(':').map(Number);
-            endTime.setHours(hours, minutes, 0, 0);
-            
-            if (endTime <= startTime) {
-              endTime.setDate(endTime.getDate() + 1);
-            }
-          } else {
-            endTime.setHours(endTime.getHours() + 1);
-          }
+          endTime.setHours(21, 0, 0, 0); // Default to 9 PM
 
           timeline.push({
             from: startTime.toISOString(),
