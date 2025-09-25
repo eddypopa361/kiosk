@@ -4,9 +4,10 @@ import { RRule } from 'rrule';
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { deviceId: string } }
+  { params }: { params: Promise<{ deviceId: string }> }
 ) {
   try {
+    const { deviceId } = await params;
     const authHeader = request.headers.get('authorization');
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -16,14 +17,14 @@ export async function GET(
 
     const device = await prisma.device.findFirst({
       where: {
-        id: params.deviceId,
+        id: deviceId,
         deviceToken: deviceToken,
       },
       include: {
         group: true,
       },
     });
-
+    
     if (!device) {
       return NextResponse.json({ error: 'Device not found or invalid token' }, { status: 401 });
     }
@@ -120,6 +121,9 @@ export async function GET(
     }
 
     const generateSignedUrl = (asset: any) => {
+      if (asset.publicUrl && asset.publicUrl.trim() && (asset.publicUrl.startsWith('http://') || asset.publicUrl.startsWith('https://'))) {
+        return asset.publicUrl;
+      }
       return `${request.nextUrl.origin}/uploads/${asset.storageKey}`;
     };
 

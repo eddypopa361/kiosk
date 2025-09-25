@@ -1,0 +1,12 @@
+<svg width="1920" height="1080" xmlns="http://www.w3.org/2000/svg">
+  <rect width="1920" height="1080" fill="#059669"/>
+  <text x="960" y="400" font-family="Arial, sans-serif" font-size="72" fill="white" text-anchor="middle" dominant-baseline="middle">
+    Today's Specials
+  </text>
+  <text x="960" y="500" font-family="Arial, sans-serif" font-size="48" fill="white" text-anchor="middle" dominant-baseline="middle">
+    Fresh Seafood • Pasta • Desserts
+  </text>
+  <text x="960" y="600" font-family="Arial, sans-serif" font-size="36" fill="white" text-anchor="middle" dominant-baseline="middle">
+    Available until 9 PM
+  </text>
+</svg>
