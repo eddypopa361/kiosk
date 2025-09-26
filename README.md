@@ -1,36 +1,124 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Restaurant Digital Signage Kiosk
 
-## Getting Started
+A comprehensive digital signage solution with remote control, content scheduling, and reporting capabilities.
 
-First, run the development server:
+## Architecture
 
+- **Admin + API**: Next.js (App Router) with TypeScript, Prisma + Postgres, Supabase Storage
+- **Player**: Electron app for kiosk devices
+- **Shared**: Common types and schemas
+
+## Quick Start
+
+### Development Setup
+
+1. Clone and install dependencies:
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cd apps/admin
+npm install
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+2. Set up database:
+```bash
+npx prisma migrate dev
+npx prisma db seed
+```
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+3. Start development servers:
+```bash
+# Admin/API (port 3000)
+npm run dev
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+# Player (separate terminal)
+cd ../player
+npm install
+npm run dev
+```
 
-## Learn More
+### Docker Development
 
-To learn more about Next.js, take a look at the following resources:
+```bash
+docker-compose up -d
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Project Structure
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```
+kiosk/
+├── apps/
+│   ├── admin/          # Next.js Admin UI + API routes
+│   └── player/         # Electron Player app
+├── packages/
+│   └── shared/         # Shared types and schemas
+├── infra/
+│   ├── docker-compose.yml
+│   ├── dev.Dockerfile
+│   └── player.Dockerfile
+└── README.md
+```
 
-## Deploy on Vercel
+## Features
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+- ✅ Remote device control (reload, set playlist, show message, reboot)
+- ✅ Content scheduling with RRULE and timezone support
+- ✅ Comprehensive reporting (playtime, uptime, errors)
+- ✅ Offline fallback support
+- ✅ Real-time WebSocket commands
+- ✅ Secure device authentication
+- ✅ Asset management with signed URLs
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Device Registration
+
+1. In Admin UI, go to Devices → Register New Device
+2. Copy the generated device key
+3. Install player app on device with: `/player?device_key=YOUR_KEY`
+4. Device will auto-register and appear online
+
+## Autostart Scripts
+
+### Linux (systemd)
+```bash
+sudo cp scripts/kiosk-player.service /etc/systemd/system/
+sudo systemctl enable kiosk-player
+sudo systemctl start kiosk-player
+```
+
+### Windows (Task Scheduler)
+Import `scripts/kiosk-player.xml` into Task Scheduler
+
+## Environment Variables
+
+### Admin (.env.local)
+```
+DATABASE_URL="postgresql://..."
+SUPABASE_URL="..."
+SUPABASE_ANON_KEY="..."
+SUPABASE_SERVICE_KEY="..."
+JWT_SECRET="..."
+REDIS_URL="..." # optional
+```
+
+### Player (.env)
+```
+ADMIN_API_URL="https://your-admin-domain.com"
+DEVICE_KEY="..." # from registration
+```
+
+## API Documentation
+
+Key endpoints:
+- `POST /api/auth/login` - Admin authentication
+- `GET /api/devices/:id/manifest` - Device manifest
+- `POST /api/commands` - Send device commands
+- `WS /api/ws` - Real-time communication
+
+## Contributing
+
+1. Follow existing code patterns
+2. Run tests: `npm test`
+3. Lint: `npm run lint`
+4. Type check: `npm run type-check`
+
+## License
+
+MIT
