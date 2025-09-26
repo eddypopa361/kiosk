@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { ErrorBoundary } from 'react-error-boundary';
 
 declare global {
   interface Window {
@@ -74,6 +75,9 @@ export default function PlayerPage() {
   const [overlayMessage, setOverlayMessage] = useState<string | null>(null);
   const [eventBatch, setEventBatch] = useState<any[]>([]);
   const [lastAssetStartTime, setLastAssetStartTime] = useState<Date | null>(null);
+  const [retryAttempt, setRetryAttempt] = useState(0);
+  const [isOffline, setIsOffline] = useState(false);
+  const [lastSuccessfulManifest, setLastSuccessfulManifest] = useState<Manifest | null>(null);
 
   const registerDevice = useCallback(async () => {
     if (!deviceKey) {
@@ -121,13 +125,14 @@ export default function PlayerPage() {
     }
   }, [deviceKey, config]);
 
-  const fetchManifest = useCallback(async (deviceConfig?: DeviceConfig) => {
+  const fetchManifest = useCallback(async (deviceConfig?: DeviceConfig, attempt: number = 0) => {
     const activeConfig = deviceConfig || config;
     if (!activeConfig.deviceId || !activeConfig.deviceToken) {
       return;
     }
 
     try {
+      console.log(`[Player] Fetching manifest (attempt ${attempt + 1})`);
       const response = await fetch(`/api/devices/${activeConfig.deviceId}/manifest`, {
         headers: {
           'Authorization': `Bearer ${activeConfig.deviceToken}`,
@@ -135,11 +140,14 @@ export default function PlayerPage() {
       });
 
       if (!response.ok) {
-        throw new Error('Failed to fetch manifest');
+        throw new Error(`Failed to fetch manifest: ${response.status} ${response.statusText}`);
       }
 
       const manifestData: Manifest = await response.json();
       setManifest(manifestData);
+      setLastSuccessfulManifest(manifestData);
+      setIsOffline(false);
+      setRetryAttempt(0);
 
       const now = new Date();
       const activeEntry = manifestData.timeline.find(entry => {
@@ -163,10 +171,41 @@ export default function PlayerPage() {
       }
 
       setError(null);
+      console.log('[Player] Manifest fetched successfully');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch manifest');
+      console.error(`[Player] Manifest fetch failed (attempt ${attempt + 1}):`, err);
+      setIsOffline(true);
+      
+      const retryBackoffSec = [5, 10, 20, 60];
+      const maxAttempts = retryBackoffSec.length;
+      
+      if (attempt < maxAttempts - 1) {
+        const nextAttempt = attempt + 1;
+        const backoffDelay = retryBackoffSec[attempt] * 1000;
+        setRetryAttempt(nextAttempt);
+        
+        console.log(`[Player] Retrying manifest fetch in ${retryBackoffSec[attempt]} seconds...`);
+        setTimeout(() => {
+          fetchManifest(activeConfig, nextAttempt);
+        }, backoffDelay);
+      } else {
+        console.log('[Player] Max retry attempts reached, using fallback or cached manifest');
+        setRetryAttempt(0);
+        
+        if (lastSuccessfulManifest) {
+          console.log('[Player] Using last successful manifest');
+          setManifest(lastSuccessfulManifest);
+          setCurrentPlaylist({
+            playlistId: lastSuccessfulManifest.fallback.playlistId,
+            items: lastSuccessfulManifest.fallback.items,
+          });
+          setCurrentAssetIndex(0);
+        } else {
+          setError(err instanceof Error ? err.message : 'Failed to fetch manifest and no fallback available');
+        }
+      }
     }
-  }, [config]);
+  }, [config, lastSuccessfulManifest]);
 
   const addEvent = useCallback((eventType: string, assetId?: string, message?: string) => {
     const event = {
@@ -237,7 +276,7 @@ export default function PlayerPage() {
     }
   }, [config]);
 
-  const connectToSSE = useCallback(async (deviceConfig: DeviceConfig) => {
+  const connectToSSE = useCallback(async (deviceConfig: DeviceConfig, reconnectAttempt: number = 0) => {
     if (!deviceConfig.deviceId || !deviceConfig.deviceToken) return;
 
     if (sseConnection) {
@@ -245,7 +284,7 @@ export default function PlayerPage() {
       sseConnection.close();
     }
 
-    console.log('[Player] Connecting to SSE with token:', deviceConfig.deviceToken.substring(0, 10) + '...');
+    console.log(`[Player] Connecting to SSE (attempt ${reconnectAttempt + 1}) with token:`, deviceConfig.deviceToken.substring(0, 10) + '...');
 
     const eventSource = new EventSource(
       `/api/sse/${deviceConfig.deviceId}?token=${deviceConfig.deviceToken}`
@@ -267,17 +306,31 @@ export default function PlayerPage() {
         }
       } catch (error) {
         console.error('SSE message error:', error);
+        addEvent('error', undefined, `SSE message error: ${error instanceof Error ? error.message : 'Unknown error'}`);
       }
     };
 
     eventSource.onerror = (error) => {
       console.error('SSE connection error:', error);
-      console.log('[Player] Will retry SSE connection in 3 seconds...');
-      setTimeout(() => {
-        if (deviceConfig.deviceId && deviceConfig.deviceToken) {
-          connectToSSE(deviceConfig);
-        }
-      }, 3000);
+      addEvent('error', undefined, 'SSE connection lost');
+      
+      const retryBackoffSec = [3, 6, 12, 30];
+      const maxReconnectAttempts = retryBackoffSec.length;
+      
+      if (reconnectAttempt < maxReconnectAttempts - 1) {
+        const nextAttempt = reconnectAttempt + 1;
+        const backoffDelay = retryBackoffSec[reconnectAttempt] * 1000;
+        
+        console.log(`[Player] Will retry SSE connection in ${retryBackoffSec[reconnectAttempt]} seconds (attempt ${nextAttempt + 1}/${maxReconnectAttempts})...`);
+        setTimeout(() => {
+          if (deviceConfig.deviceId && deviceConfig.deviceToken) {
+            connectToSSE(deviceConfig, nextAttempt);
+          }
+        }, backoffDelay);
+      } else {
+        console.log('[Player] Max SSE reconnection attempts reached');
+        addEvent('error', undefined, 'SSE connection failed after maximum retry attempts');
+      }
     };
 
     eventSource.onopen = () => {
@@ -285,7 +338,7 @@ export default function PlayerPage() {
     };
 
     setSseConnection(eventSource);
-  }, [sseConnection]);
+  }, [sseConnection, addEvent]);
 
   const handleCommand = useCallback(async (command: any, deviceConfig: DeviceConfig) => {
     const { commandId, type, payload } = command;
@@ -445,6 +498,31 @@ export default function PlayerPage() {
     return () => clearInterval(manifestRefreshInterval);
   }, [fetchManifest]);
 
+  useEffect(() => {
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      console.error('[Player] Unhandled promise rejection:', event.reason);
+      addEvent('error', undefined, `Unhandled promise rejection: ${event.reason}`);
+    };
+
+    const handleError = (event: ErrorEvent) => {
+      console.error('[Player] Unhandled error:', event.error);
+      addEvent('error', undefined, `Unhandled error: ${event.error?.message || event.message}`);
+      
+      setTimeout(() => {
+        console.log('[Player] Auto-reloading due to unhandled error...');
+        window.location.reload();
+      }, 5000);
+    };
+
+    window.addEventListener('unhandledrejection', handleUnhandledRejection);
+    window.addEventListener('error', handleError);
+
+    return () => {
+      window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+      window.removeEventListener('error', handleError);
+    };
+  }, [addEvent]);
+
   if (error) {
     return (
       <div className="min-h-screen bg-red-900 text-white flex items-center justify-center">
@@ -480,70 +558,123 @@ export default function PlayerPage() {
   const currentAsset = currentPlaylist.items[currentAssetIndex];
 
   return (
-    <div className="min-h-screen bg-black text-white overflow-hidden">
-      {currentAsset && (
-        <div className="w-full h-screen flex items-center justify-center">
-          {currentAsset.type === 'image' && (
-            <img
-              src={currentAsset.url}
-              alt="Digital Signage Content"
-              className="max-w-full max-h-full object-contain"
-              onError={(e) => {
-                console.error('Image load error:', e);
-                console.error('Image URL:', currentAsset.url);
-                addEvent('error', currentAsset.assetId, `Failed to load image: ${currentAsset.url}`);
-                setError(`Failed to load image: ${currentAsset.url}`);
-              }}
-              onLoad={() => console.log('Image loaded successfully:', currentAsset.url)}
-            />
-          )}
-          
-          {currentAsset.type === 'video' && (
-            <video
-              src={currentAsset.url}
-              autoPlay
-              muted
-              className="max-w-full max-h-full object-contain"
-              onError={() => {
-                addEvent('error', currentAsset.assetId, 'Failed to load video');
-                setError('Failed to load video');
-              }}
-              onEnded={() => {
-                setCurrentAssetIndex((prev) => 
-                  (prev + 1) % currentPlaylist.items.length
-                );
-              }}
-            />
-          )}
-          
-          {currentAsset.type === 'html' && (
-            <iframe
-              src={currentAsset.url}
-              className="w-full h-full border-0"
-              title="HTML Content"
-              onError={() => {
-                addEvent('error', currentAsset.assetId, 'Failed to load HTML content');
-                setError('Failed to load HTML content');
-              }}
-            />
-          )}
-        </div>
-      )}
-
-      <div className="absolute bottom-4 right-4 bg-black bg-opacity-50 text-white px-3 py-1 rounded text-sm">
-        Device: {config.deviceId?.slice(-8)} | 
-        Playlist: {currentPlaylist.playlistId.slice(-8)} | 
-        Asset: {currentAssetIndex + 1}/{currentPlaylist.items.length}
-      </div>
-
-      {overlayMessage && (
-        <div className="absolute inset-0 bg-black bg-opacity-75 flex items-center justify-center z-50">
-          <div className="bg-white text-black p-8 rounded-lg text-center max-w-md">
-            <h2 className="text-2xl font-bold mb-4">Message</h2>
-            <p className="text-lg">{overlayMessage}</p>
+    <ErrorBoundary
+      FallbackComponent={ErrorFallback}
+      onError={(error: Error, errorInfo: any) => {
+        console.error('[Player] React Error Boundary caught error:', error, errorInfo);
+        addEvent('error', undefined, `React error: ${error.message}`);
+      }}
+      onReset={() => {
+        console.log('[Player] Error boundary reset, reloading page...');
+        window.location.reload();
+      }}
+    >
+      <div className="min-h-screen bg-black text-white overflow-hidden">
+        {isOffline && (
+          <div className="absolute top-4 left-4 bg-red-600 text-white px-4 py-2 rounded-lg text-sm z-50">
+            ⚠️ Offline Mode {retryAttempt > 0 && `(Retry ${retryAttempt}/4)`}
           </div>
+        )}
+        
+        {currentAsset && (
+          <div className="w-full h-screen flex items-center justify-center">
+            {currentAsset.type === 'image' && (
+              <img
+                src={currentAsset.url}
+                alt="Digital Signage Content"
+                className="max-w-full max-h-full object-contain"
+                onError={(e) => {
+                  console.error('Image load error:', e);
+                  console.error('Image URL:', currentAsset.url);
+                  addEvent('error', currentAsset.assetId, `Failed to load image: ${currentAsset.url}`);
+                  
+                  setTimeout(() => {
+                    setCurrentAssetIndex((prev) => 
+                      (prev + 1) % currentPlaylist.items.length
+                    );
+                  }, 2000);
+                }}
+                onLoad={() => console.log('Image loaded successfully:', currentAsset.url)}
+              />
+            )}
+            
+            {currentAsset.type === 'video' && (
+              <video
+                src={currentAsset.url}
+                autoPlay
+                muted
+                className="max-w-full max-h-full object-contain"
+                onError={() => {
+                  addEvent('error', currentAsset.assetId, 'Failed to load video');
+                  
+                  setTimeout(() => {
+                    setCurrentAssetIndex((prev) => 
+                      (prev + 1) % currentPlaylist.items.length
+                    );
+                  }, 2000);
+                }}
+                onEnded={() => {
+                  setCurrentAssetIndex((prev) => 
+                    (prev + 1) % currentPlaylist.items.length
+                  );
+                }}
+              />
+            )}
+            
+            {currentAsset.type === 'html' && (
+              <iframe
+                src={currentAsset.url}
+                className="w-full h-full border-0"
+                title="HTML Content"
+                onError={() => {
+                  addEvent('error', currentAsset.assetId, 'Failed to load HTML content');
+                  
+                  setTimeout(() => {
+                    setCurrentAssetIndex((prev) => 
+                      (prev + 1) % currentPlaylist.items.length
+                    );
+                  }, 2000);
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        <div className="absolute bottom-4 right-4 bg-black bg-opacity-50 text-white px-3 py-1 rounded text-sm">
+          Device: {config.deviceId?.slice(-8)} | 
+          Playlist: {currentPlaylist.playlistId.slice(-8)} | 
+          Asset: {currentAssetIndex + 1}/{currentPlaylist.items.length}
+          {isOffline && ' | OFFLINE'}
         </div>
-      )}
+
+        {overlayMessage && (
+          <div className="absolute inset-0 bg-black bg-opacity-75 flex items-center justify-center z-50">
+            <div className="bg-white text-black p-8 rounded-lg text-center max-w-md">
+              <h2 className="text-2xl font-bold mb-4">Message</h2>
+              <p className="text-lg">{overlayMessage}</p>
+            </div>
+          </div>
+        )}
+      </div>
+    </ErrorBoundary>
+  );
+}
+
+function ErrorFallback({ error, resetErrorBoundary }: { error: Error; resetErrorBoundary: () => void }) {
+  return (
+    <div className="min-h-screen bg-red-900 text-white flex items-center justify-center">
+      <div className="text-center max-w-md">
+        <div className="text-6xl mb-4">💥</div>
+        <h1 className="text-2xl font-bold mb-4">Player Crashed</h1>
+        <p className="text-lg mb-6">The player encountered an unexpected error and will restart automatically.</p>
+        <p className="text-sm mb-6 text-red-200">Error: {error.message}</p>
+        <button
+          onClick={resetErrorBoundary}
+          className="bg-red-700 hover:bg-red-600 px-6 py-3 rounded-lg font-semibold"
+        >
+          Restart Player
+        </button>
+      </div>
     </div>
   );
 }
