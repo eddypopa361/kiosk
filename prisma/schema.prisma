@@ -1,0 +1,203 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  role         UserRole @default(viewer)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  // Relations
+  createdAssets Asset[]
+
+  @@map("users")
+}
+
+model Device {
+  id          String       @id @default(cuid())
+  name        String
+  location    String?
+  groupId     String?      @map("group_id")
+  status      DeviceStatus @default(unknown)
+  lastSeenAt  DateTime?    @map("last_seen_at")
+  appVersion  String?      @map("app_version")
+  deviceKey   String       @unique @map("device_key")
+  deviceToken String       @unique @map("device_token")
+  timezone    String       @default("UTC")
+  createdAt   DateTime     @default(now()) @map("created_at")
+
+  // Relations
+  group    DeviceGroup? @relation(fields: [groupId], references: [id])
+  commands Command[]
+  events   Event[]
+
+  @@index([lastSeenAt])
+  @@map("devices")
+}
+
+model DeviceGroup {
+  id        String   @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  devices   Device[]
+  schedules Schedule[]
+
+  @@map("device_groups")
+}
+
+model Asset {
+  id         String    @id @default(cuid())
+  type       AssetType
+  storageKey String    @map("storage_key")
+  publicUrl  String    @map("public_url")
+  durationSec Int      @map("duration_sec")
+  checksum   String
+  sizeBytes  Int       @map("size_bytes")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  createdBy  String    @map("created_by")
+
+  // Relations
+  creator       User           @relation(fields: [createdBy], references: [id])
+  playlistItems PlaylistItem[]
+  events        Event[]
+
+  @@map("assets")
+}
+
+model Playlist {
+  id        String   @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  items     PlaylistItem[]
+  schedules Schedule[]
+
+  @@map("playlists")
+}
+
+model PlaylistItem {
+  id                  String  @id @default(cuid())
+  playlistId          String  @map("playlist_id")
+  assetId             String  @map("asset_id")
+  orderIndex          Int     @map("order_index")
+  durationOverrideSec Int?    @map("duration_override_sec")
+
+  // Relations
+  playlist Playlist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  asset    Asset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@unique([playlistId, orderIndex])
+  @@map("playlist_items")
+}
+
+model Schedule {
+  id         String     @id @default(cuid())
+  name       String
+  playlistId String     @map("playlist_id")
+  rrule      String
+  startAt    DateTime?  @map("start_at")
+  endAt      DateTime?  @map("end_at")
+  timezone   String     @default("UTC")
+  targetType TargetType @map("target_type")
+  targetId   String     @map("target_id")
+  createdAt  DateTime   @default(now()) @map("created_at")
+
+  // Relations
+  playlist Playlist     @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  group    DeviceGroup? @relation(fields: [targetId], references: [id])
+
+  @@index([targetType, targetId])
+  @@map("schedules")
+}
+
+model Command {
+  id          String        @id @default(cuid())
+  deviceId    String        @map("device_id")
+  type        CommandType
+  payloadJson String        @map("payload_json")
+  status      CommandStatus @default(pending)
+  createdAt   DateTime      @default(now()) @map("created_at")
+  ackedAt     DateTime?     @map("acked_at")
+  doneAt      DateTime?     @map("done_at")
+  errorMsg    String?       @map("error_msg")
+
+  // Relations
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@map("commands")
+}
+
+model Event {
+  id        String    @id @default(cuid())
+  deviceId  String    @map("device_id")
+  eventType EventType @map("event_type")
+  assetId   String?   @map("asset_id")
+  message   String?
+  startedAt DateTime? @map("started_at")
+  endedAt   DateTime? @map("ended_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  // Relations
+  device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  asset  Asset? @relation(fields: [assetId], references: [id])
+
+  @@index([createdAt])
+  @@map("events")
+}
+
+enum UserRole {
+  admin
+  manager
+  viewer
+}
+
+enum DeviceStatus {
+  online
+  offline
+  unknown
+}
+
+enum AssetType {
+  image
+  video
+  html
+}
+
+enum CommandType {
+  reload
+  set_playlist_now
+  show_message
+  reboot
+}
+
+enum CommandStatus {
+  pending
+  acked
+  done
+  error
+}
+
+enum EventType {
+  heartbeat
+  content_start
+  content_end
+  error
+}
+
+enum TargetType {
+  device
+  group
+}
